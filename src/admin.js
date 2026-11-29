@@ -13,7 +13,7 @@ let _filtreCartageMembres = 'tous';
 async function loadMembres() {
   document.getElementById('membresList').innerHTML = '<div class="empty-state"><div>⏳</div>Chargement…</div>';
   try {
-    const [membres, codesReabo, paiementsParMembre, dernieresConnexions] = await Promise.all([
+    const [membres, codesReabo, paiementsParMembre, dernieresConnexions, abonnesIds] = await Promise.all([
       UL.getAllMembres(),
       // Dégradation silencieuse comme dans loadMembresComite : un souci
       // de droits ne doit jamais bloquer le chargement de la page, juste
@@ -21,8 +21,12 @@ async function loadMembres() {
       UL.listerCodesReabonnementAdmin().catch(() => []),
       UL.getDerniersPaiementsCartageParMembre().catch(() => ({})),
       UL.getDernieresConnexionsParMembre().catch(() => ({})),
+      // Abonnés Paris FC de la saison en cours (29/11/2026) — dégradation
+      // silencieuse comme ci-dessus.
+      UL.getAbonnesSaisonIds(UL.saisonDeDate()).catch(() => new Set()),
     ]);
     _dernieresConnexionsParMembre = dernieresConnexions;
+    membres.forEach(m => { m._abonnePfc = abonnesIds.has(m.id); });
     _codesReaboParEmail = {};
     codesReabo.forEach(c => {
       const cle = (c.email || '').trim().toLowerCase();
@@ -51,6 +55,9 @@ function filtrerMembres() {
   renderMembres(allMembres.filter(m => {
     const match = `${m.nom} ${m.prenom} ${m.pseudo_telegram}`.toLowerCase().includes(q);
     if (!match || (s && m.statut !== s)) return false;
+    const fa = document.getElementById('filterAbonne')?.value || '';
+    if (fa === 'oui' && !m._abonnePfc) return false;
+    if (fa === 'non' && m._abonnePfc) return false;
     // Mêmes 6 filtres que "Gérer le cartage" (calendrier.js:filtrerCartage),
     // réutilisés ici pour que Remi n'ait pas à changer de page.
     if (fc === 'incomplets' && !(!m.cotisation_a_jour || !m.charte_signee)) return false;
@@ -93,6 +100,7 @@ function renderMembres(membres) {
             <span style="color:${m.cotisation_a_jour ? 'var(--vert)' : 'var(--orange)'};">🎫 Cartage ${m.cotisation_a_jour ? 'OK' : 'non'}</span>
             ${m.cartage_depuis ? `<span style="color:var(--gris);"> · Carté depuis ${esc(m.cartage_depuis)}</span>` : ''}
           </div>
+          <div style="font-size:11px;margin-top:2px;color:${m._abonnePfc ? 'var(--vert)' : 'var(--gris)'};">🏟️ ${m._abonnePfc ? `Abonné PFC ${UL.saisonDeDate()}` : 'Non abonné PFC'}</div>
           ${(() => {
             const codes = _codesReaboParEmail[(m.email||'').trim().toLowerCase()] || [];
             return codes.length
@@ -715,6 +723,25 @@ async function loadStats() {
   try {
     const stats = await UL.getStats();
     const mesStats = await UL.getMesStats();
+    // Abonnés Paris FC de la saison (29/11/2026) — bloc non bloquant.
+    const saisonAbo = UL.saisonDeDate();
+    let abo = null;
+    try {
+      const [ids, sansCompte, membresActifs] = await Promise.all([
+        UL.getAbonnesSaisonIds(saisonAbo), UL.getNbAbonnesSansCompte(saisonAbo), UL.getAllMembres({ actif: true }),
+      ]);
+      const actifsAbonnes = membresActifs.filter(m => ids.has(m.id));
+      const parStatut = {};
+      actifsAbonnes.forEach(m => { parStatut[m.statut] = (parStatut[m.statut] || 0) + 1; });
+      abo = {
+        avecCompte: actifsAbonnes.length,
+        sansCompte,
+        tauxActifs: membresActifs.length ? Math.round(actifsAbonnes.length / membresActifs.length * 100) : 0,
+        cartesNonAbonnes: membresActifs.filter(m => m.cotisation_a_jour && !ids.has(m.id)).length,
+        abonnesNonCartes: actifsAbonnes.filter(m => !m.cotisation_a_jour).length,
+        parStatut,
+      };
+    } catch(e) { abo = null; }
     const r = stats.repartitionStatuts || {};
     const rl = stats.roles || {};
     el.innerHTML = `
@@ -759,6 +786,19 @@ async function loadStats() {
           <div class="stat-label">Cartés non inscrits sur l'app</div>
         </div>
       </div>
+      ${abo ? `
+      <div class="card">
+        <div class="card-label">🏟️ Abonnés Paris FC ${esc(saisonAbo)}</div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px;">
+          <div class="stat-card"><div class="stat-value" style="color:var(--open);">${abo.avecCompte}</div><div class="stat-label">Abonnés avec compte (${abo.tauxActifs}% des actifs)</div></div>
+          <div class="stat-card"><div class="stat-value" style="color:${abo.sansCompte ? 'var(--orange)' : 'var(--vert)'};">${abo.sansCompte}</div><div class="stat-label">Abonnés sans compte app</div></div>
+          <div class="stat-card"><div class="stat-value">${abo.cartesNonAbonnes}</div><div class="stat-label">Cartés non abonnés</div></div>
+          <div class="stat-card"><div class="stat-value">${abo.abonnesNonCartes}</div><div class="stat-label">Abonnés non cartés</div></div>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:12px;margin-top:10px;">
+          ${['visiteur','sympathisant','draft','confirme'].map(st => `<span class="badge badge-bleu">${st} ${abo.parStatut[st]||0}</span>`).join('')}
+        </div>
+      </div>` : ''}
       <div class="card">
         <div class="card-label">🔑 Rôles</div>
         <div style="display:flex;flex-wrap:wrap;gap:6px;font-size:12px;">
@@ -1117,17 +1157,7 @@ async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'dema
     // 'sympathisant' + actif=false, exactement le profil d'une demande en
     // attente — sans ce filtre, il réapparaît ici en boucle avec tous les
     // boutons de validation actifs (bug repéré 16/07/2026).
-    // ⚠️ CORRECTIF 02/09/2026 (demande Remi, cas Hicham Habib — "je l'ai
-    // bloqué mais il est revenu en Demandes d'inscription") : un membre
-    // encore statut Visiteur/Sympathisant qu'on bloque (nouvelle
-    // fonctionnalité motif de blocage, 29/08/2026) devient lui aussi
-    // !actif — et matchait donc accidentellement ce même filtre, comme
-    // s'il s'agissait d'une toute nouvelle demande jamais traitée. Le
-    // blocage lui-même n'était jamais remis en cause (bloque_at/motif
-    // restaient bien enregistrés), seul l'affichage était trompeur.
-    // !m.bloque_at exclut désormais tout membre explicitement bloqué via
-    // ce motif, même principe que !estMembreSupprime juste au-dessus.
-    const demandes = tous.filter(m => (m.statut === 'visiteur' || m.statut === 'sympathisant') && !m.actif && !estMembreSupprime(m) && !m.bloque_at);
+    const demandes = tous.filter(m => (m.statut === 'visiteur' || m.statut === 'sympathisant') && !m.actif && !estMembreSupprime(m));
     const badge = document.getElementById(idBadge);
     if (badge) {
       badge.textContent = demandes.length + ' en attente';

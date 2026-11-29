@@ -2144,7 +2144,10 @@ async function getProduits() {
   if (!membre) return [];
   const statut = membre.statut;
   const sectionId = membre.section_id;
-  const isAdminBureauCellule = isAdmin(membre) || isBureau(membre) || isCellule(membre);
+  // Correctif 31/10/2026 : isCellule donnait à TOUTE cellule (tifo,
+  // comité…) l'accès aux articles réservés à d'autres sections — seuls
+  // Admin/Bureau et la cellule/distributeur Matos voient tout.
+  const isAdminBureauCellule = isAdmin(membre) || isBureau(membre) || hasDistributeurMatos(membre);
   const voitBrouillon = hasCelluleMatos(membre);
   const { data, error } = await sb.from('produits')
     .select('*, section:sections(id, nom)')
@@ -2458,7 +2461,7 @@ async function getSticks() {
   if (!membre) return [];
   const statut = membre.statut;
   const sectionId = membre.section_id;
-  const isAdminBureauCellule = isAdmin(membre) || isBureau(membre) || isCellule(membre);
+  const isAdminBureauCellule = isAdmin(membre) || isBureau(membre) || hasDistributeurSticks(membre);
   const voitBrouillon = hasCelluleSticks(membre);
   const { data, error } = await sb.from('sticks_catalogue')
     .select('*, section:sections(id, nom)')
@@ -2943,7 +2946,56 @@ async function envoyerNotificationPushGroupe({ cible, titre, corps, url = null, 
 // EXPORT GLOBAL
 // ============================================================
 
+
+// ─── ABONNEMENTS PARIS FC (29/11/2026, demande Remi) ───────────
+// Liste officielle des abonnés par saison (table abonnes_saison, chargée
+// par le bureau depuis l'export du club). RLS : un membre ne lit que sa
+// propre ligne ; Admin/Bureau/cellules lisent tout (stats, fiches).
+// Saison sportive = juillet → juin (ex. 29/11/2026 → '2026-2027').
+function saisonDeDate(dateStr) {
+  const d = dateStr ? new Date(dateStr) : new Date();
+  const y = d.getFullYear();
+  return d.getMonth() >= 6 ? `${y}-${y + 1}` : `${y - 1}-${y}`;
+}
+
+let _mesSaisonsAbonnePromise = null;
+let _mesSaisonsAbonneMembreId = null;
+// Saisons pour lesquelles le membre connecté est abonné (Set), mise en
+// cache pour la session (une seule requête, réutilisée par Profil et
+// Déplacements). Rechargée si le membre connecté change.
+async function getMesSaisonsAbonne() {
+  if (!currentUser) return new Set();
+  if (_mesSaisonsAbonnePromise && _mesSaisonsAbonneMembreId === currentUser.id) return _mesSaisonsAbonnePromise;
+  _mesSaisonsAbonneMembreId = currentUser.id;
+  _mesSaisonsAbonnePromise = (async () => {
+    const { data, error } = await sb.from('abonnes_saison').select('saison').eq('membre_id', currentUser.id);
+    if (error) { _mesSaisonsAbonnePromise = null; throw error; }
+    return new Set((data || []).map(r => r.saison));
+  })();
+  return _mesSaisonsAbonnePromise;
+}
+
+// Ids des membres abonnés pour une saison (Admin/Bureau/cellules
+// uniquement — pour un membre simple, la RLS ne renvoie que lui-même).
+async function getAbonnesSaisonIds(saison) {
+  const { data, error } = await sb.from('abonnes_saison')
+    .select('membre_id').eq('saison', saison || saisonDeDate()).not('membre_id', 'is', null);
+  if (error) throw error;
+  return new Set((data || []).map(r => r.membre_id));
+}
+
+// Nombre d'abonnés de la liste du club qui n'ont pas (encore) de compte
+// dans l'app — affiché dans les stats.
+async function getNbAbonnesSansCompte(saison) {
+  const { count, error } = await sb.from('abonnes_saison')
+    .select('id', { count: 'exact', head: true })
+    .eq('saison', saison || saisonDeDate()).is('membre_id', null);
+  if (error) throw error;
+  return count || 0;
+}
+
 window.UL = {
+  saisonDeDate, getMesSaisonsAbonne, getAbonnesSaisonIds, getNbAbonnesSansCompte,
   initSession,
   loginByTelegram, logout, changePassword, inscription, demanderResetMdp,
   verifierCodeInscription, renvoyerCodeInscription,

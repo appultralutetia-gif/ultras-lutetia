@@ -895,29 +895,61 @@ async function loadAdminBoutique() {
       sel.value = valeurActuelle;
     }
 
+    // ⚠️ Chargé AVANT les menus de filtre par article (demande Remi
+    // 28/08/2026, cas "Pack Déplacement" invisible) — les filtres ont
+    // besoin de connaître les commandes pour y inclure les articles
+    // archivés qui en ont encore, cf. plus bas.
+    allCommandesAdmin = await UL.getAllCommandes();
+    filtrerCommandesAdminSansEvent(currentFiltreCommandesAdmin);
+    allDistribsAdmin = await UL.getAllDistributions();
+    filtrerDistribsAdminSansEvent(currentFiltreDistribsAdmin);
+
     // Menus déroulants de filtre par article (demande Remi 22/07/2026) —
     // construits à partir du catalogue complet (pas seulement des
     // articles ayant déjà des commandes), pour rester utilisables même
     // si un article n'a encore aucune commande sous le filtre courant.
+    // ⚠️ CORRECTIF 28/08/2026 (demande Remi, cas "Pack Déplacement"
+    // absent du menu) : allProduitsAdmin/allSticksAdmin (getProduits/
+    // getSticks) excluent volontairement les articles archivés — mais un
+    // article archivé peut encore avoir des commandes en cours à filtrer
+    // (cf. correctif Historique du 26/08/2026, même cause). On complète
+    // donc la liste avec les articles archivés trouvés dans les
+    // commandes déjà chargées (nom embarqué via commande_items.produit,
+    // aucun appel réseau supplémentaire).
     const selProduit = document.getElementById('filtreProduitCommandesAdmin');
     if (selProduit) {
       const valeurActuelle = selProduit.value;
+      const idsConnus = new Set(allProduitsAdmin.map(p => p.id));
+      const archivesAvecCommandes = new Map();
+      allCommandesAdmin.forEach(c => (c.commande_items || []).forEach(i => {
+        if (i.produit_id && !idsConnus.has(i.produit_id) && !archivesAvecCommandes.has(i.produit_id)) {
+          archivesAvecCommandes.set(i.produit_id, i.produit?.nom || '?');
+        }
+      }));
+      const optionsArchivees = [...archivesAvecCommandes.entries()]
+        .map(([id, nom]) => `<option value="${id}">🗄️ ${esc(nom)}</option>`).join('');
       selProduit.innerHTML = '<option value="">Tous les articles</option>' +
-        allProduitsAdmin.map(p => `<option value="${p.id}">${esc(p.nom)}</option>`).join('');
+        allProduitsAdmin.map(p => `<option value="${p.id}">${esc(p.nom)}</option>`).join('') +
+        optionsArchivees;
       selProduit.value = valeurActuelle;
     }
     const selStick = document.getElementById('filtreStickDistribsAdmin');
     if (selStick) {
       const valeurActuelle = selStick.value;
+      const idsConnusStick = new Set(allSticksAdmin.map(s => s.id));
+      const archivesAvecDistribs = new Map();
+      allDistribsAdmin.forEach(d => {
+        if (d.stick_id && !idsConnusStick.has(d.stick_id) && !archivesAvecDistribs.has(d.stick_id)) {
+          archivesAvecDistribs.set(d.stick_id, d.stick?.nom || '?');
+        }
+      });
+      const optionsArchiveesStick = [...archivesAvecDistribs.entries()]
+        .map(([id, nom]) => `<option value="${id}">🗄️ ${esc(nom)}</option>`).join('');
       selStick.innerHTML = '<option value="">Tous les sticks</option>' +
-        allSticksAdmin.map(s => `<option value="${s.id}">${esc(s.nom)}</option>`).join('');
+        allSticksAdmin.map(s => `<option value="${s.id}">${esc(s.nom)}</option>`).join('') +
+        optionsArchiveesStick;
       selStick.value = valeurActuelle;
     }
-
-    allCommandesAdmin = await UL.getAllCommandes();
-    filtrerCommandesAdminSansEvent(currentFiltreCommandesAdmin);
-    allDistribsAdmin = await UL.getAllDistributions();
-    filtrerDistribsAdminSansEvent(currentFiltreDistribsAdmin);
 
     // Badges de compteur sur les onglets "Commandes/Distributions en cours"
     // — repère visuel rapide (sans avoir à ouvrir l'onglet) du nombre
@@ -1769,12 +1801,6 @@ function formatPlagePrecommande(item) {
 // Le champ produits.avec_tailles (booléen) est conservé en base et tenu
 // à jour en parallèle (avec_tailles = type_tailles !== 'aucune') pour ne
 // pas casser d'éventuel autre code qui le lirait encore (ex: testable.js).
-// ⚠️ CORRECTIF 03/09/2026 (demande Remi) : ajout de 3XL et 4XL à
-// l'échelle "standard" (S à XXL jusqu'ici) — plusieurs membres en avaient
-// besoin et n'avaient aucune option correspondante au moment de
-// commander. S'applique automatiquement partout où cette constante est
-// utilisée (sélecteur de taille membre, stock par taille admin, Cash
-// Matos) — un seul endroit à modifier.
 const TAILLES_PAR_TYPE = {
   standard: ['XS','S','M','L','XL','XXL','3XL','4XL'],
   pantalon: ['38','40','42','44','46','48','50','52'],

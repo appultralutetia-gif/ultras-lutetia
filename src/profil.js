@@ -50,12 +50,14 @@ async function loadProfil() {
     <div style="font-size:13px;margin-bottom:6px;">📋 Charte: ${m.charte_signee ? '✅ Signée' : '❌ Non signée'}</div>
     <div style="font-size:13px;">💶 Cartage: ${m.cotisation_a_jour ? '✅ À jour' : '⏳ En attente'}</div>
     ${m.cartage_depuis ? `<div style="font-size:12px;color:var(--gris);margin-top:2px;">🎫 Carté depuis ${m.cartage_depuis}</div>` : ''}
+    <div id="profilAbonnementPfc" style="font-size:13px;margin-top:6px;"></div>
     <div id="profilReabonnementBtn" style="margin-top:10px;"></div>
     <div style="margin-top:10px;">
       <button class="btn btn-secondary" onclick="showPage('pageAmis');loadAmis()">👥 Mes amis</button>
     </div>
   `;
   afficherBoutonReabonnementProfil();
+  afficherAbonnementPfcProfil();
   try {
     const stats = await UL.getMesStats();
     document.getElementById('profilStats').innerHTML = `
@@ -144,6 +146,21 @@ async function afficherBoutonReabonnementProfil() {
     el.innerHTML = ouvert
       ? `<button class="btn btn-secondary" onclick="showPage('pageReabonnement');loadReabonnement()">🎫 Mon (ré)abonnement</button>`
       : '';
+  } catch(e) { el.innerHTML = ''; }
+}
+
+// Abonnement Paris FC de la saison en cours (29/11/2026, demande Remi) —
+// basé sur la liste officielle des abonnés chargée par le bureau
+// (table abonnes_saison). Chargé à part pour ne jamais bloquer le profil.
+async function afficherAbonnementPfcProfil() {
+  const el = document.getElementById('profilAbonnementPfc');
+  if (!el) return;
+  const saison = UL.saisonDeDate();
+  try {
+    const saisons = await UL.getMesSaisonsAbonne();
+    el.innerHTML = saisons.has(saison)
+      ? `🏟️ Abonnement PFC: ✅ Abonné ${saison}`
+      : `🏟️ Abonnement PFC: ❌ Non abonné ${saison}<div style="font-size:11px;color:var(--gris);margin-top:2px;">Tu es abonné ? Contacte le bureau pour être ajouté à la liste.</div>`;
   } catch(e) { el.innerHTML = ''; }
 }
 

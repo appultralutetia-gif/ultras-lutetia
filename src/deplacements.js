@@ -7,7 +7,7 @@ async function loadDeplacements() {
     // (ou "Annulé") va dans l'historique même si sa date est encore dans
     // le futur (ex: fermé manuellement en avance). Un seul appel (tous,
     // sans filtre de date), partitionné ensuite en JS.
-    const tous = await UL.getDeplacements(false);
+    const [tous] = await Promise.all([UL.getDeplacements(false), chargerMesSaisonsAbonne()]);
     const aVenir = tous.filter(d => !estHistoriqueDepl(d));
     const historique = tous.filter(estHistoriqueDepl);
 
@@ -83,6 +83,19 @@ function calculerStatutPaiementDepl(monInscrit) {
 // existante à quelqu'un qui n'avait pas besoin de validation pour agir
 // (leçon tirée du blocage cartage : ne jamais bloquer rétroactivement un
 // état déjà acquis).
+// Déplacement réservé aux abonnés Paris FC (29/11/2026, demande Remi —
+// ex. PSG) : la saison de référence est celle du match. _mesSaisonsAbonne
+// est chargé une fois par loadDeplacements/openDepl (UL.getMesSaisonsAbonne,
+// mis en cache) ; le vrai blocage est fait côté serveur au paiement.
+let _mesSaisonsAbonne = new Set();
+async function chargerMesSaisonsAbonne() {
+  try { _mesSaisonsAbonne = await UL.getMesSaisonsAbonne(); } catch(e) { /* non bloquant */ }
+}
+function nonAbonnePourDepl(d) {
+  if (!d?.reserve_abonnes) return false;
+  return !_mesSaisonsAbonne.has(UL.saisonDeDate(d.date_match));
+}
+
 function visiteurDeplVerrouille(m) {
   return m?.statut === 'visiteur' && !m?.deplacements_valide_visiteur;
 }
@@ -200,6 +213,8 @@ function renderDeplCard(d) {
       boutonAction = `<span class="badge badge-gris">⏳ Inscriptions terminées</span>`;
     } else if (verrouilleVisiteur) {
       boutonAction = `<span class="badge badge-gris">🔒 Contacter le Comité de passage</span>`;
+    } else if (nonAbonnePourDepl(d)) {
+      boutonAction = `<span class="badge badge-gris">🏟️ Réservé aux abonnés Paris FC</span>`;
     } else if (inscriptionPasEncoreOuvertePourMoi(d)) {
       const dateOuv = d[champOuverturePourStatut(m?.statut)];
       boutonAction = `<span class="badge badge-gris">🔒 Ouverture le ${new Date(dateOuv).toLocaleDateString('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'})}</span>`;
@@ -288,6 +303,7 @@ function renderDeplCard(d) {
         ${statutEffectifDepl(d)==='ouvert'?'Ouvert':statutEffectifDepl(d)==='complet'?'Complet':statutEffectifDepl(d)==='ferme'?'Fermé':'Annulé'}
       </span>
     </div>
+    ${d.reserve_abonnes ? `<div style="margin-top:6px;"><span class="badge badge-bleu">🏟️ Réservé aux abonnés PFC</span></div>` : ''}
     ${d.places_max ? `
     <div style="display:flex;align-items:center;gap:8px;margin-top:8px;">
       <div class="places-bar" style="flex:1;"><div class="places-fill" style="width:${pct}%"></div></div>
@@ -304,7 +320,7 @@ async function openDepl(deplId) {
   currentDeplId = deplId;
   const m = UL.getCurrentMembre();
   try {
-    const { deplacement: d, inscrits, monInscrit, nbInscrits } = await UL.getDeplacement(deplId);
+    const [{ deplacement: d, inscrits, monInscrit, nbInscrits }] = await Promise.all([UL.getDeplacement(deplId), chargerMesSaisonsAbonne()]);
     const { estInscrit, estPaye, estRefuse, estListeAttente } = calculerStatutPaiementDepl(monInscrit);
     const date = d.date_match ? new Date(d.date_match).toLocaleDateString('fr-FR', {weekday:'long', day:'numeric', month:'long'}) : '';
     let html = `
@@ -317,6 +333,7 @@ async function openDepl(deplId) {
         ${d.heure_depart && (estPaye || hasCelluleDepl(m)) ? `⏰ Heure de RDV: ${d.heure_depart}<br>` : ''}
         ${d.heure_depart && !estPaye && !hasCelluleDepl(m) ? `🔒 Heure de RDV visible une fois inscrit<br>` : ''}
         ${d.prix_total ? `💶 ${d.prix_total}€ (bus + entrée)<br>` : ''}
+        ${d.reserve_abonnes ? `🏟️ Réservé aux abonnés Paris FC ${UL.saisonDeDate(d.date_match)}<br>` : ''}
         ${d.distance_km ? `🛣️ ${d.distance_km}km A/R<br>` : ''}
         ${d.date_limite_inscription ? `⏳ Limite: ${new Date(d.date_limite_inscription).toLocaleDateString('fr-FR')}<br>` : ''}
         ${formatEchelonnementDepl(d) ? `📅 Ouverture : ${formatEchelonnementDepl(d)}<br>` : ''}
@@ -350,6 +367,8 @@ async function openDepl(deplId) {
         html += `<div class="info-box">⏳ Les inscriptions sont terminées pour ce déplacement.</div>`;
       } else if (verrouilleVisiteur) {
         html += `<div class="info-box">🔒 Contacte un membre du Comité de passage pour débloquer ton accès aux déplacements.</div>`;
+      } else if (nonAbonnePourDepl(d)) {
+        html += `<div class="info-box">🏟️ Ce déplacement est réservé aux abonnés Paris FC ${UL.saisonDeDate(d.date_match)}. Tu n'es pas dans la liste des abonnés — si c'est une erreur, contacte le bureau.</div>`;
       } else if (inscriptionPasEncoreOuvertePourMoi(d)) {
         const dateOuv = d[champOuverturePourStatut(m?.statut)];
         html += `<div class="info-box">🔒 Ouverture de tes inscriptions le ${new Date(dateOuv).toLocaleDateString('fr-FR',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'})}</div>`;
@@ -453,25 +472,18 @@ async function doInscritDepl(id, btn) {
       return;
     }
 
-    if (monInscrit) {
-      // Sécurité complémentaire (demande Remi 27/07/2026) : le bouton est
-      // déjà masqué côté carte/détail quand le bus est complet, mais on
-      // revérifie ici au cas où l'affichage était périmé (une autre
-      // place prise entre l'ouverture de la page et le clic).
+    // Une inscription déjà PAYÉE ne devrait normalement plus afficher de
+    // bouton menant ici (filet de sécurité uniquement) — rien à changer,
+    // on relance directement le paiement solo comme avant.
+    if (dejaPaye) {
       if (d.places_max && (d._inscritsPayes || 0) >= d.places_max) {
         toast('Bus complet — impossible de relancer le paiement pour le moment.', 'error');
         return;
       }
-      // Relance de paiement pour une inscription déjà existante — appel
-      // strictement inchangé par rapport à avant (cf. relancerPaiementDeplacement),
-      // aucune dépendance à l'évolution de l'Edge Function pour ce cas.
       if (btn) { btn.disabled = true; btn.textContent = '⏳…'; }
       const data = await UL.relancerPaiementDeplacement(id);
       closeModal('modalDepl');
       if (btn) { btn.disabled = false; btn.textContent = texteOriginal; }
-      // Cas gratuit (demande Remi 23/07/2026, membres.deplacements_gratuits)
-      // : l'Edge Function a validé directement sans passer par HelloAsso —
-      // pas de redirectUrl à ouvrir, juste rafraîchir et notifier.
       if (data.gratuit) {
         toast('Inscription validée (gratuit) ✅', 'success');
         loadDeplacements();
@@ -485,11 +497,13 @@ async function doInscritDepl(id, btn) {
     // plus jamais pouvoir payer une place qui n'existe pas — demande
     // Remi 27/07/2026, suite au surbook ESTAC Troyes (places_max=83, 84
     // payés). Bascule automatiquement vers la liste d'attente, gratuite,
-    // au lieu d'ouvrir le paiement HelloAsso. ⚠️ Vérification côté app
-    // uniquement (cf. rejoindreListeAttenteDeplacement) — pas de
-    // garde-fou dans l'Edge Function helloasso-create-checkout (hors
-    // dépôt front), donc pas totalement infaillible en cas d'inscriptions
-    // strictement simultanées à la toute dernière place.
+    // au lieu d'ouvrir le paiement HelloAsso. S'applique maintenant aussi
+    // bien à une toute première inscription qu'à la relance d'une
+    // inscription restée non payée (fusion des deux cas, cf. plus bas).
+    // ⚠️ Vérification côté app uniquement (cf. rejoindreListeAttenteDeplacement)
+    // — pas de garde-fou dans l'Edge Function helloasso-create-checkout
+    // (hors dépôt front), donc pas totalement infaillible en cas
+    // d'inscriptions strictement simultanées à la toute dernière place.
     if (d.places_max && (d._inscritsPayes || 0) >= d.places_max) {
       if (btn) { btn.disabled = true; btn.textContent = '⏳…'; }
       try {
@@ -504,9 +518,20 @@ async function doInscritDepl(id, btn) {
       return;
     }
 
-    // Pas encore inscrit : ouvre le modal de sélection (soi seul par
-    // défaut, avec option amis app — invités hors app retirés le
-    // 22/07/2026, demande Remi).
+    // Pas encore payé (jamais inscrit, OU inscription en_attente/refuse
+    // pas encore finalisée) : ouvre le modal de sélection (soi seul par
+    // défaut, avec option amis app).
+    // ⚠️ CORRECTIF 28/08/2026 (demande Remi, cas Laura Corsois — "on ne
+    // peut plus ajouter d'amis une fois qu'on a déjà une inscription en
+    // attente") : avant, une inscription non payée existante déclenchait
+    // systématiquement une relance SOLO directe (UL.relancerPaiementDeplacement,
+    // sans jamais repasser par ce modal), empêchant définitivement
+    // d'ajouter des amis après un premier essai solo raté ou abandonné.
+    // On propose désormais ce même modal dans les deux cas — sans risque
+    // de doublon : l'Edge Function (helloasso-create-checkout) réutilise
+    // déjà la ligne existante pour "moi" si elle n'est pas encore payée
+    // (cf. dejaExistants dans traiterDeplacement), exactement comme elle
+    // le fait pour un ami déjà inscrit mais pas encore payé.
     _deplIdCourantInscription = id;
     document.getElementById('idAvecAmis').checked = false;
     document.getElementById('blocAmisDepl').style.display = 'none';
@@ -1425,6 +1450,9 @@ async function doCreerDepl(btn) {
     // Brouillon (10/07/2026) : caché des membres tant que non coché,
     // utile pour tester un vrai paiement HelloAsso avant publication.
     visible_membres: !document.getElementById('dBrouillon').checked,
+    // Réservé aux abonnés (29/11/2026) : vérifié côté serveur au paiement
+    // (helloasso-create-checkout), affiché ici côté membre.
+    reserve_abonnes: !!document.getElementById('dReserveAbonnes')?.checked,
   };
   if (!data.adversaire || !data.date_match) return toast('Adversaire et date requis', 'error');
   const notifier = document.getElementById('dNotifier')?.checked;
@@ -1435,6 +1463,7 @@ async function doCreerDepl(btn) {
     toast(data.visible_membres ? 'Déplacement créé ✅' : 'Déplacement créé en brouillon 🔒 ✅', 'success');
     closeModal('modalCreerDepl');
     document.getElementById('dBrouillon').checked = false;
+    if (document.getElementById('dReserveAbonnes')) document.getElementById('dReserveAbonnes').checked = false;
     loadDeplacements();
     // Notification "nouveau contenu" — ouverte à tous les membres actifs,
     // sans restriction de statut (cf. cible:'tous', cohérent avec
@@ -1488,6 +1517,7 @@ async function ouvrirModifierDepl(deplId) {
     document.getElementById('dmStatut').value = d.statut || 'ouvert';
     document.getElementById('dmQuota').value = d.quota_par_membre ?? '';
     document.getElementById('dmBrouillon').checked = d.visible_membres === false;
+    if (document.getElementById('dmReserveAbonnes')) document.getElementById('dmReserveAbonnes').checked = !!d.reserve_abonnes;
     calculerEquilibreDepl('modif');
     // datetime-local attend "YYYY-MM-DDTHH:mm" — les timestamptz renvoyés
     // par Supabase incluent secondes/fuseau (ex. "2026-07-15T14:30:00+00:00"),
@@ -1600,6 +1630,7 @@ async function doModifierDepl(btn) {
     ouverture_sympathisant: datetimeLocalVersUTC(document.getElementById('dmOuvSympa').value),
     ouverture_visiteur: datetimeLocalVersUTC(document.getElementById('dmOuvVisiteur').value),
     visible_membres: !document.getElementById('dmBrouillon').checked,
+    reserve_abonnes: !!document.getElementById('dmReserveAbonnes')?.checked,
   };
   if (!data.adversaire || !data.date_match) return toast('Adversaire et date requis', 'error');
   const texteOriginal = btn ? btn.textContent : '';
