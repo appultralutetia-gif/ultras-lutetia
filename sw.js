@@ -1175,7 +1175,18 @@
 //   badge, "Stock: X (Y restants)"). Garde-fou supplémentaire côté
 //   serveur dans passerCommande (paiement cash) au cas où l'affichage
 //   serait périmé. Fichiers modifiés : supabase-client.js, boutique.js.
-const CACHE_NAME = 'ul-v156';
+// v157 (29/11/2026) : CACHE_NAME bumpé (v156 → v157) — abonnés Paris FC
+//   (demande Remi) : ligne "🏟️ Abonnement PFC" sur le Profil, badge +
+//   filtre Abonnés dans Gérer les membres, bloc "Abonnés Paris FC" dans
+//   Stats, option "Réservé aux abonnés" sur les déplacements (création/
+//   modification, cadenas côté membre ; blocage serveur au paiement dans
+//   helloasso-create-checkout). Données : table abonnes_saison.
+//   Réintègre aussi 2 correctifs livrés le 31/10 mais jamais publiés :
+//   tailles 3XL/4XL (boutique.js) et accès Matos/Sticks réservés à une
+//   section limité à Admin/Bureau/cellule concernée (supabase-client.js).
+//   Fichiers modifiés : index.html, profil.js, deplacements.js, admin.js,
+//   supabase-client.js, boutique.js, validate.js.
+const CACHE_NAME = 'ul-v157';
 
 // Modules JS/CSS + index.html : network-first (toujours la version la
 // plus récente, avec fallback cache uniquement si le réseau est

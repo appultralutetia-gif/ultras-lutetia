@@ -355,6 +355,11 @@
         <option value="bureau">Bureau</option>
         <option value="admin">Admin</option>
       </select>
+      <select id="filterAbonne" onchange="filtrerMembres()" style="flex:1;min-width:110px;">
+        <option value="">Abonnés + non abonnés</option>
+        <option value="oui">🏟️ Abonnés PFC</option>
+        <option value="non">Non abonnés</option>
+      </select>
       <button class="btn btn-sm btn-secondary" onclick="exporterCsvCartageNonInscrits()" title="Personnes ayant payé le cartage mais sans compte dans l'app">📋 Cartage non inscrits</button>
     </div>
     <div style="display:flex;gap:6px;margin-bottom:12px;flex-wrap:wrap;">
@@ -1332,6 +1337,12 @@
       </label>
     </div>
     <div class="form-group">
+      <label style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:rgba(59,130,246,.10);border:1.5px solid rgba(59,130,246,.35);border-radius:9px;cursor:pointer;margin:0;">
+        <input type="checkbox" id="dReserveAbonnes" style="width:20px;height:20px;accent-color:#3B82F6;">
+        <span style="font-size:14px;">🏟️ Réservé aux abonnés Paris FC (liste de la saison du match)</span>
+      </label>
+    </div>
+    <div class="form-group">
       <label style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:rgba(255,255,255,.07);border:1.5px solid var(--border);border-radius:9px;cursor:pointer;margin:0;">
         <input type="checkbox" id="dNotifier" checked style="width:20px;height:20px;accent-color:#1A56DB;">
         <span style="font-size:14px;">🔔 Notifier les membres</span>
@@ -1425,6 +1436,12 @@
       <label style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:rgba(239,68,68,.10);border:1.5px solid rgba(239,68,68,.35);border-radius:9px;cursor:pointer;margin:0;">
         <input type="checkbox" id="dmBrouillon" style="width:20px;height:20px;accent-color:#EF4444;">
         <span style="font-size:14px;">🔒 Brouillon (visible uniquement par la cellule Déplacement)</span>
+      </label>
+    </div>
+    <div class="form-group">
+      <label style="display:flex;align-items:center;gap:12px;padding:11px 14px;background:rgba(59,130,246,.10);border:1.5px solid rgba(59,130,246,.35);border-radius:9px;cursor:pointer;margin:0;">
+        <input type="checkbox" id="dmReserveAbonnes" style="width:20px;height:20px;accent-color:#3B82F6;">
+        <span style="font-size:14px;">🏟️ Réservé aux abonnés Paris FC (liste de la saison du match)</span>
       </label>
     </div>
     <button class="btn btn-primary" onclick="doModifierDepl(this)">💾 Enregistrer</button>
