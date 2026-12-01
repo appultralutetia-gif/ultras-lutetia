@@ -1145,6 +1145,60 @@ function estMembreSupprime(m) {
   return (m.pseudo_telegram || '').startsWith('supprimé_');
 }
 
+// ─── Détection des ré-inscriptions de membres bloqués ─────────
+// Demande Remi 01/12/2026 : quand une nouvelle demande d'inscription
+// correspond à un membre BLOQUÉ (même email, même nom+prénom, même pseudo
+// Telegram, ou même nom + même code postal), la carte de la demande doit
+// l'afficher clairement pour qu'on ne l'accepte pas par erreur.
+function _normTexte(t) {
+  return (t || '').normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .toLowerCase().replace(/[^a-z0-9]/g, '');
+}
+// Gmail ignore les points et tout ce qui suit un "+" dans la partie
+// locale : balth.2quincerot+ul@gmail.com = balth2quincerot@gmail.com.
+function _normEmail(e) {
+  const v = (e || '').trim().toLowerCase();
+  const at = v.lastIndexOf('@');
+  if (at < 1) return v;
+  let local = v.slice(0, at).split('+')[0];
+  let dom = v.slice(at + 1);
+  if (dom === 'googlemail.com') dom = 'gmail.com';
+  if (dom === 'gmail.com') local = local.replace(/\./g, '');
+  return local + '@' + dom;
+}
+function correspondancesBloques(demande, bloques) {
+  const res = [];
+  const email = _normEmail(demande.email);
+  const nom = _normTexte(demande.nom), prenom = _normTexte(demande.prenom);
+  const pseudo = _normTexte(demande.pseudo_telegram);
+  for (const b of bloques) {
+    if (b.id === demande.id) continue;
+    const raisons = [];
+    if (email && email === _normEmail(b.email)) raisons.push('même email');
+    const bn = _normTexte(b.nom), bp = _normTexte(b.prenom);
+    if (nom && prenom && ((nom === bn && prenom === bp) || (nom === bp && prenom === bn))) raisons.push('même nom et prénom');
+    if (pseudo && pseudo.length >= 3 && pseudo === _normTexte(b.pseudo_telegram)) raisons.push('même pseudo Telegram');
+    if (!raisons.includes('même nom et prénom') && nom && nom.length >= 3 && nom === bn
+        && demande.code_postal && demande.code_postal === b.code_postal) raisons.push('même nom et même code postal');
+    if (raisons.length) res.push({ membre: b, raisons });
+  }
+  return res;
+}
+function bandeauCorrespondanceBloque(corresp) {
+  if (!corresp.length) return '';
+  return corresp.map(({ membre: b, raisons }) => `
+    <div style="margin:0 0 10px;padding:10px 12px;border-radius:10px;background:rgba(220,38,38,.15);border:1.5px solid #DC2626;color:#FCA5A5;font-size:13px;line-height:1.45;">
+      <div style="font-weight:700;color:#F87171;">⛔ ATTENTION — correspond à un membre BLOQUÉ</div>
+      <div><b>${esc(b.prenom)} ${esc(b.nom)}</b> (@${esc(b.pseudo_telegram)}) — ${esc(raisons.join(', '))}</div>
+      <div>Bloqué par ${esc(b._nomBloqueur || nomBloqueur(b.bloque_par))} le ${new Date(b.bloque_at).toLocaleDateString('fr-FR')}${b.bloque_motif ? ` — ${esc(b.bloque_motif)}` : ''}</div>
+      ${b.bloque_commentaire ? `<div style="opacity:.9;">💬 ${esc(b.bloque_commentaire)}</div>` : ''}
+      <div style="margin-top:4px;font-size:12px;opacity:.85;">Ne pas valider sans accord du bureau.</div>
+    </div>`).join('');
+}
+// Ids des demandes correspondant à un membre bloqué — lu par
+// validerDemandeInline pour exiger une confirmation explicite.
+const _demandesSuspectes = new Map();
+
 async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'demandesBadge2') {
   try {
     const tous = await UL.getAllMembres();
@@ -1157,7 +1211,25 @@ async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'dema
     // 'sympathisant' + actif=false, exactement le profil d'une demande en
     // attente — sans ce filtre, il réapparaît ici en boucle avec tous les
     // boutons de validation actifs (bug repéré 16/07/2026).
-    const demandes = tous.filter(m => (m.statut === 'visiteur' || m.statut === 'sympathisant') && !m.actif && !estMembreSupprime(m));
+    // !m.bloque_at (01/12/2026, bug rapporté par Remi) : un membre BLOQUÉ
+    // (bloquerMembreAvecMotif → actif=false) a lui aussi le profil d'une
+    // demande en attente — il réapparaissait ici comme une « nouvelle
+    // inscription », avec des boutons de validation qui le réactivaient.
+    // Un compte bloqué se gère uniquement via Débloquer (Gérer les membres).
+    const demandes = tous.filter(m => (m.statut === 'visiteur' || m.statut === 'sympathisant') && !m.actif && !m.bloque_at && !estMembreSupprime(m));
+    const bloques = tous.filter(m => !m.actif && m.bloque_at && !estMembreSupprime(m));
+    // Nom du bloqueur résolu ici depuis la liste complète : sur l'Accueil,
+    // allMembres (utilisé par nomBloqueur) n'est pas forcément chargé.
+    bloques.forEach(b => {
+      const par = tous.find(x => x.id === b.bloque_par);
+      b._nomBloqueur = par ? (`${par.prenom || ''} ${par.nom || ''}`.trim() || par.pseudo_telegram) : null;
+    });
+    const correspParDemande = {};
+    demandes.forEach(m => {
+      const c = correspondancesBloques(m, bloques);
+      correspParDemande[m.id] = c;
+      if (c.length) _demandesSuspectes.set(m.id, c); else _demandesSuspectes.delete(m.id);
+    });
     const badge = document.getElementById(idBadge);
     if (badge) {
       badge.textContent = demandes.length + ' en attente';
@@ -1188,7 +1260,7 @@ async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'dema
     // donc un id non préfixé serait dupliqué deux fois dans la page —
     // getElementById ne retrouverait alors jamais le bon des deux.
     el.innerHTML = demandes.map(m => `
-      <div class="card" style="margin-bottom:8px;padding:14px;">
+      <div class="card" style="margin-bottom:8px;padding:14px;${(correspParDemande[m.id] || []).length ? 'border:2px solid #DC2626;' : ''}">
         <div style="display:flex;align-items:center;gap:10px;margin-bottom:10px;">
           <div class="avatar" style="width:38px;height:38px;font-size:14px;">${((m.prenom||'?')[0]+(m.nom||'?')[0]).toUpperCase()}</div>
           <div style="flex:1;min-width:0;">
@@ -1201,6 +1273,7 @@ async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'dema
             🎫 Cartage ${m.cotisation_a_jour ? 'OK' : 'non'}
           </span>
         </div>
+        ${bandeauCorrespondanceBloque(correspParDemande[m.id] || [])}
         <select id="sectionDemande_${idListe}_${m.id}" style="margin-bottom:8px;">${optionsSection}</select>
         <div style="display:flex;gap:6px;flex-wrap:wrap;">
           <button class="btn btn-sm btn-secondary" onclick="validerDemandeInline('${m.id}','visiteur',this,'${idListe}')">🚶 Visiteur</button>
@@ -1220,6 +1293,11 @@ async function loadDemandesAdmin(idListe = 'demandesListeAdmin', idBadge = 'dema
 async function validerDemandeInline(membreId, statut, btn, idListe) {
   const sectionId = document.getElementById('sectionDemande_' + idListe + '_' + membreId).value;
   if (!sectionId) return toast('Sélectionne une section', 'error');
+  const suspect = _demandesSuspectes.get(membreId);
+  if (suspect && suspect.length) {
+    const qui = suspect.map(c => `${c.membre.prenom || ''} ${c.membre.nom || ''}`.trim()).join(', ');
+    if (!confirm(`⛔ Cette demande correspond à un membre BLOQUÉ (${qui}).\n\nValider quand même ce compte ?`)) return;
+  }
   const texteOriginal = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = '⏳…'; }
   try {
